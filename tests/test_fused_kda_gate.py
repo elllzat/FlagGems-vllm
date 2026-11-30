@@ -253,6 +253,7 @@ def assert_output(g, A, D, bias=None, **kwargs):
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("safe_gate", [False, True])
 @pytest.mark.parametrize("has_bias", [False, True])
+@pytest.mark.fused_kda_gate
 def test_fused_kda_gate(shape, dtype, safe_gate, has_bias):
     utils.init_seed(42)
     T, H, D = shape
