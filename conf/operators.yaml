@@ -1172,18 +1172,18 @@ ops:
   stages:
   - beta: '5.4'
 - id: fused_kda_gate
-  description: 'KDA gate activation: softplus with the configured beta and threshold,
-    optional lower bound, scaled by the per-head A_log table and accumulated into
-    the supplied g_bias buffer. '
+  description: KDA gate activation with optional bias, softplus, and bounded sigmoid.
   for:
+  - fused_kda_gate
   - vllm.model_executor.layers.fla.ops.kda.fused_kda_gate
+  - vllm.models.glm5next.nvidia.ops.third_party.kda.kernels.fused_kda_gate
   labels:
   - fused
-  - FLA
+  - vLLM
   kind:
-  - Attention
+  - NeuralNetwork
   stages:
-  - alpha: '5.4'
+  - alpha: '5.5'
 - id: fused_kda_gate_beta
   description: 'KDA gate and beta activation in one pass: softplus gate scaled by
     A_log plus the sigmoid of the raw beta logits, both written as FP32 tensors for
@@ -2830,19 +2830,6 @@ ops:
   - NeuralNetwork
   stages:
   - beta: '0.3'
-- id: qsa_compress_groups_with_ratio
-  description: 'Pools QSA raw-key groups across the compressor-state ring and current
-
-    token rows, returning compressed keys and their packed first positions.'
-  for:
-  - vllm.models.qwen4_exp.nvidia.ops.qsa.qsa_compress_groups_with_ratio
-  labels:
-  - fused
-  - vLLM
-  kind:
-  - NeuralNetwork
-  stages:
-  - alpha: '5.5'
 - id: ple_gate_norm
   description: Fuses grouped RMS normalization and PLE gating for Qwen4Exp inference.
     Returns the gated value and its grouped RMS-normalized result.
@@ -2857,6 +2844,19 @@ ops:
   - NeuralNetwork
   stages:
   - beta: '0.4.0'
+- id: qsa_compress_groups_with_ratio
+  description: 'Pools QSA raw-key groups across the compressor-state ring and current
+
+    token rows, returning compressed keys and their packed first positions.'
+  for:
+  - vllm.models.qwen4_exp.nvidia.ops.qsa.qsa_compress_groups_with_ratio
+  labels:
+  - fused
+  - vLLM
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
 - id: qsa_prepare
   description: 'Horizontally-fused Qwen4Exp QSA prepare: Gemma RMSNorm and MRoPE for
     the
