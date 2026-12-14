@@ -1354,3 +1354,23 @@ fused_deepseek_v4_kv_rope_insert:
     - [8192, 8192, 32]
     - [16384, 16384, 32]
   shape_desc: "num_tokens, num_tokens_insert, cache_block_size"
+
+fused_kda_decode:
+  shape_desc: "decode rows, per-rank Kimi K3 heads, output norm"
+  shapes:
+    - [1, 12, true]
+    - [8, 12, true]
+    - [32, 12, true]
+    - [128, 12, true]
+    - [1, 24, true]
+    - [8, 24, true]
+    - [32, 24, true]
+    - [128, 24, true]
+    - [1, 48, true]
+    - [8, 48, true]
+    - [32, 48, true]
+    - [128, 48, true]
+    - [1, 96, true]
+    - [8, 96, true]
+    - [32, 96, true]
+    - [128, 96, true]

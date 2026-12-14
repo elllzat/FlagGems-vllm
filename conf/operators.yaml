@@ -1171,6 +1171,17 @@ ops:
   - Quantization
   stages:
   - beta: '5.4'
+- id: fused_kda_decode
+  description: Fused causal convolution update, KDA recurrent state update and optional gated output RMSNorm.
+  for:
+  - vllm._custom_ops.fused_kda_decode
+  labels:
+  - fused
+  - vLLM
+  kind:
+  - Attention
+  stages:
+  - alpha: '5.5'
 - id: fused_kda_gate
   description: 'KDA gate activation: softplus with the configured beta and threshold,
     optional lower bound, scaled by the per-head A_log table and accumulated into
