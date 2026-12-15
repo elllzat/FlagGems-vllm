@@ -956,3 +956,35 @@ fused_deepseek_v4_kv_rope_insert:
   - META: {BLOCK_TOKENS: 16}
     num_warps: 4
     num_stages: 1
+
+# C550 uses 64 lanes per warp. Two warps cover the 128 Q/K channels.
+fused_kda_decode_prepare:
+  - META: {HEAD_TILE: 1}
+    num_warps: 2
+    num_stages: 1
+  - META: {HEAD_TILE: 1}
+    num_warps: 1
+    num_stages: 1
+
+# Keep 16 state elements per lane as V parallelism varies.
+fused_kda_decode_update:
+  - META: {BV: 8}
+    num_warps: 1
+    num_stages: 1
+  - META: {BV: 16}
+    num_warps: 2
+    num_stages: 1
+  - META: {BV: 32}
+    num_warps: 4
+    num_stages: 1
+
+fused_kda_decode_output:
+  - META: {HEAD_TILE: 1}
+    num_warps: 1
+    num_stages: 1
+  - META: {HEAD_TILE: 2}
+    num_warps: 1
+    num_stages: 1
+  - META: {HEAD_TILE: 4}
+    num_warps: 2
+    num_stages: 1
