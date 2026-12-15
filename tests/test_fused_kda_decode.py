@@ -11,10 +11,6 @@ from flaggems_vllm import fused_kda_decode
 
 from .conftest import QUICK_MODE
 
-pytestmark = pytest.mark.skipif(
-    flaggems_vllm.vendor_name != "nvidia", reason="NVIDIA CUDA implementation"
-)
-
 
 def make_inputs(batch=2, heads=12, sd=False, norm=True, bias=True, padded=False):
     torch.manual_seed(42)
@@ -227,9 +223,10 @@ def test_graph_recurrent_steps(batch, heads, norm, bound):
     fused_kda_decode(**args)
     args["conv_state"].copy_(cache)
     args["state"].copy_(state)
-    torch.cuda.synchronize()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
+    api = flaggems_vllm.runtime.torch_device_fn
+    api.synchronize()
+    graph = api.MUSAGraph() if args["x"].device.type == "musa" else api.CUDAGraph()
+    with api.graph(graph):
         for _ in range(3):
             fused_kda_decode(**args)
     for _ in range(2):

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FlagOS Contributors
-"""NVIDIA KDA decode: convolution, gated delta update and optional output norm.
+"""GPU KDA decode: convolution, gated delta update and optional output norm.
 
 Aligns vllm._custom_ops.fused_kda_decode. The convolution and recurrent caches
 are updated in place. Active rows must use distinct, valid state indices.
@@ -16,7 +16,7 @@ from flaggems_vllm.utils import libentry, libtuner, tl_extra_shim
 try:
     from triton.language.extra.cuda import gdc_launch_dependents, gdc_wait
 
-    _HAS_PDL = True
+    _HAS_PDL = runtime.device.vendor_name == "nvidia"
 except ImportError:
     gdc_launch_dependents = gdc_wait = None
     _HAS_PDL = False
@@ -437,6 +437,7 @@ def _update_decode_kernel(
     B_BUCKET: tl.constexpr,
     BETA_ROW: tl.constexpr,
     STATE_SLOT: tl.constexpr,
+    STATE_CACHE: tl.constexpr,
     OUTPUT_NORM: tl.constexpr,
     BV: tl.constexpr,
     launch_pdl: tl.constexpr,
@@ -460,9 +461,8 @@ def _update_decode_kernel(
     beta = 1.0 / (1.0 + tl.exp(-beta))
     state_p = state + slot * STATE_SLOT + head * 16384
     offsets = values[:, None] * 128 + keys[None, :]
-    # Each state element is read once, then overwritten: avoid filling L1 with
-    # the streaming state and leave it available for the shared vectors.
-    h = tl.load(state_p + offsets, cache_modifier=".cg") * decay[None, :]
+    # Only NVIDIA requests L1 bypass for streaming recurrent state.
+    h = tl.load(state_p + offsets, cache_modifier=STATE_CACHE) * decay[None, :]
     delta = (v - tl.sum(h * k[None, :], 1)) * beta
     y = tl.sum(h * q[None, :], 1) + delta * tl.sum(k * q, 0)
     tl.store(state_p + offsets, h + delta[:, None] * k[None, :])
@@ -530,8 +530,8 @@ def fused_kda_decode(
     Supports SD/DS convolution caches, padded slot strides and strided x rows.
     Returns BF16 [1,B,H,128], using out when supplied. Forward/inference only.
     """
-    if runtime.device.vendor_name != "nvidia" or x.device.type != "cuda":
-        raise NotImplementedError("fused_kda_decode currently supports NVIDIA CUDA")
+    if x.device.type not in ("cuda", "musa") or x.device.type != runtime.device.name:
+        raise NotImplementedError("fused_kda_decode requires the active GPU backend")
     if x.ndim != 2 or x.shape[1] % (3 * 128):
         raise ValueError("x must have shape [B,3*H*128]")
     B, channels = x.shape
@@ -569,7 +569,7 @@ def fused_kda_decode(
         or state_indices.numel() != B
         or not state_indices.is_contiguous()
     ):
-        raise ValueError("state_indices must be contiguous CUDA int32 with B elements")
+        raise ValueError("state_indices must be contiguous int32 with B elements")
     if A_log.numel() != H or dt_bias.numel() != H * 128:
         raise ValueError("A_log/dt_bias sizes must match H")
     if bias is not None and bias.numel() != channels:
@@ -598,10 +598,12 @@ def fused_kda_decode(
             raise ValueError("output_gate must have contiguous H,D rows")
         if norm_weight.numel() != 128 or not norm_weight.is_contiguous():
             raise ValueError("norm_weight must have 128 contiguous FP32 elements")
-    properties = torch.cuda.get_device_properties(x.device)
-    pdl = _HAS_PDL and properties.major >= 9
-    early_pdl = B * H <= properties.multi_processor_count
-    with torch.cuda.device(x.device):
+    pdl = early_pdl = False
+    if _HAS_PDL:
+        properties = runtime.torch_device_fn.get_device_properties(x.device)
+        pdl = properties.major >= 9
+        early_pdl = pdl and B * H <= properties.multi_processor_count
+    with runtime.torch_device_fn.device(x.device):
         # Keep medium states fused to avoid intermediate vector traffic and
         # two extra launches. At 1024 heads the active FP32 state is 64 MiB,
         # beyond Hopper's 50 MiB L2; streaming traffic can amortize the split.
@@ -644,6 +646,7 @@ def fused_kda_decode(
                 bucket,
                 raw_beta.stride(1),
                 state.stride(0),
+                ".cg" if runtime.device.vendor_name == "nvidia" else "",
                 norm,
                 launch_pdl=pdl,
             )

@@ -1,20 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FlagOS Contributors
-"""Kimi K3 decode BF16 benchmark against the native vLLM CUDA interface."""
+"""Kimi K3 decode BF16 benchmark against the native vLLM interface."""
 
 from pathlib import Path
 
 import pytest
 import torch
 
-import flaggems_vllm
 from flaggems_vllm import fused_kda_decode
 
 from . import base
-
-pytestmark = pytest.mark.skipif(
-    flaggems_vllm.vendor_name != "nvidia", reason="NVIDIA CUDA implementation"
-)
 
 
 class KdaDecodeBenchmark(base.Benchmark):
