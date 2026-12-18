@@ -604,11 +604,10 @@ def fused_kda_decode(
         pdl = properties.major >= 9
         early_pdl = pdl and B * H <= properties.multi_processor_count
     with runtime.torch_device_fn.device(x.device):
-        # On C550 a single sequence can supply only 12 head programs for 104
-        # compute units. Partition V even for small batches (BV=8 gives 192
-        # programs), keeping the in-place convolution in a separate stage.
-        # Elsewhere split large states (1024 heads occupy 64 MiB in FP32).
-        if runtime.device.vendor_name == "metax" or B * H >= 1024:
+        # At B=1, H=12 a head-only grid leaves most compute units idle on
+        # C550, BW1000 and ZW810E. BV=8 gives 192 independent state tiles.
+        # The preparation stage commits the convolution cache once per head.
+        if runtime.device.vendor_name in ("metax", "hygon", "thead") or B * H >= 1024:
             vectors = torch.empty((B, H, 4, 128), device=x.device, dtype=torch.float32)
             result = (
                 torch.empty((B, H, 128), device=x.device, dtype=torch.float32)

@@ -1582,3 +1582,37 @@ hygon_fused_moe_qwen_large:
       GROUP_SIZE_M: 1
     num_warps: 8
     num_stages: 2
+
+# KDA decode: keep the convolution and both 128-channel reductions in one head.
+fused_kda_decode_prepare:
+  - META: {HEAD_TILE: 1}
+    num_warps: 1
+    num_stages: 1
+  - META: {HEAD_TILE: 1}
+    num_warps: 2
+    num_stages: 1
+
+fused_kda_decode_update:
+  - META: {BV: 8}
+    num_warps: 1
+    num_stages: 1
+  - META: {BV: 16}
+    num_warps: 2
+    num_stages: 1
+  - META: {BV: 32}
+    num_warps: 4
+    num_stages: 1
+  - META: {BV: 16}
+    num_warps: 1
+    num_stages: 1
+
+fused_kda_decode_output:
+  - META: {HEAD_TILE: 1}
+    num_warps: 1
+    num_stages: 1
+  - META: {HEAD_TILE: 1}
+    num_warps: 2
+    num_stages: 1
+  - META: {HEAD_TILE: 2}
+    num_warps: 2
+    num_stages: 1
