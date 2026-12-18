@@ -13,6 +13,9 @@ import triton.language as tl
 from flaggems_vllm import runtime
 from flaggems_vllm.utils import libentry, libtuner, tl_extra_shim
 
+_IS_HYGON = tl.constexpr(runtime.device.vendor_name == "hygon")
+_IS_THEAD = tl.constexpr(runtime.device.vendor_name == "thead")
+
 try:
     from triton.language.extra.cuda import gdc_launch_dependents, gdc_wait
 
@@ -87,6 +90,12 @@ def _state_chunk(p, q, k, v, decay, beta, V_BASE: tl.constexpr, BV: tl.constexpr
     offsets = values[:, None] * 128 + keys[None, :]
     h = tl.load(p + offsets) * decay[None, :]
     delta = (v - tl.sum(h * k[None, :], 1)) * beta
+    if _IS_THEAD:
+        # On ZW810E, reusing the updated tile avoids a separate K-Q
+        # reduction and shortens the lifetime of the original state.
+        updated = h + delta[:, None] * k[None, :]
+        tl.store(p + offsets, updated)
+        return tl.sum(updated * q[None, :], 1)
     # Project the decayed state before adding the rank-one correction:
     # (h + delta[:, None] * k) @ q == h @ q + delta * (k @ q).
     # This removes the state-update-to-output dependency and avoids keeping
@@ -289,8 +298,12 @@ def _fused_kda_decode_kernel(
         gdc_wait()
         if EARLY_PDL:
             gdc_launch_dependents()
-    row = tl.program_id(0).to(tl.int64)
-    head = tl.program_id(1)
+    if _IS_THEAD:
+        head = tl.program_id(0)
+        row = tl.program_id(1).to(tl.int64)
+    else:
+        row = tl.program_id(0).to(tl.int64)
+        head = tl.program_id(1)
     slot = tl.load(state_indices + row).to(tl.int64)
     d = tl.arange(0, 128)
     beta = tl.load(raw_beta + row * BETA_ROW + head).to(tl.float32)
@@ -464,8 +477,13 @@ def _update_decode_kernel(
     # Only NVIDIA requests L1 bypass for streaming recurrent state.
     h = tl.load(state_p + offsets, cache_modifier=STATE_CACHE) * decay[None, :]
     delta = (v - tl.sum(h * k[None, :], 1)) * beta
-    y = tl.sum(h * q[None, :], 1) + delta * tl.sum(k * q, 0)
-    tl.store(state_p + offsets, h + delta[:, None] * k[None, :])
+    updated = h + delta[:, None] * k[None, :]
+    if _IS_HYGON:
+        # A direct projection saves a separate reduction across the K axis.
+        y = tl.sum(updated * q[None, :], 1)
+    else:
+        y = tl.sum(h * q[None, :], 1) + delta * tl.sum(k * q, 0)
+    tl.store(state_p + offsets, updated)
     tl.store(result + task * 128 + values, y)
 
 
@@ -605,9 +623,10 @@ def fused_kda_decode(
         early_pdl = pdl and B * H <= properties.multi_processor_count
     with runtime.torch_device_fn.device(x.device):
         # At B=1, H=12 a head-only grid leaves most compute units idle on
-        # C550, BW1000 and ZW810E. BV=8 gives 192 independent state tiles.
+        # C550 and BW1000. BV=8 gives 192 independent state tiles.
         # The preparation stage commits the convolution cache once per head.
-        if runtime.device.vendor_name in ("metax", "hygon", "thead") or B * H >= 1024:
+        vendor = runtime.device.vendor_name
+        if vendor in ("metax", "hygon") or (vendor != "thead" and B * H >= 1024):
             vectors = torch.empty((B, H, 4, 128), device=x.device, dtype=torch.float32)
             result = (
                 torch.empty((B, H, 128), device=x.device, dtype=torch.float32)
@@ -663,7 +682,10 @@ def fused_kda_decode(
                     launch_pdl=pdl,
                 )
             return out
-        _fused_kda_decode_kernel[(B, H)](
+        # Group adjacent heads of a cache slot on ZW810E. Iterating slots
+        # first strides by H * 64 KiB and scatters concurrent state reads.
+        grid = (H, B) if vendor == "thead" else (B, H)
+        _fused_kda_decode_kernel[grid](
             x,
             weight,
             bias,

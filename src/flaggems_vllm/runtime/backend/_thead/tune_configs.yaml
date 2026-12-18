@@ -1416,36 +1416,11 @@ hc_combine_norm:
     num_warps: 4
     num_stages: 1
 
-# KDA decode: keep the convolution and both 128-channel reductions in one head.
-fused_kda_decode_prepare:
-  - META: {HEAD_TILE: 1}
-    num_warps: 2
-    num_stages: 1
-  - META: {HEAD_TILE: 1}
-    num_warps: 4
-    num_stages: 1
-
-fused_kda_decode_update:
-  - META: {BV: 8}
-    num_warps: 2
-    num_stages: 1
-  - META: {BV: 16}
-    num_warps: 4
-    num_stages: 1
+# One warp per 32 channels. Four warps cover a full head on ZW810E.
+fused_kda_decode:
   - META: {BV: 32}
-    num_warps: 8
-    num_stages: 1
-  - META: {BV: 16}
-    num_warps: 2
-    num_stages: 1
-
-fused_kda_decode_output:
-  - META: {HEAD_TILE: 1}
-    num_warps: 2
-    num_stages: 1
-  - META: {HEAD_TILE: 1}
     num_warps: 4
     num_stages: 1
-  - META: {HEAD_TILE: 2}
+  - META: {BV: 64}
     num_warps: 4
     num_stages: 1
