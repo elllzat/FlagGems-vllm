@@ -14,7 +14,9 @@
 
 import math
 import os
+from functools import lru_cache
 from importlib import import_module
+from importlib.util import find_spec
 
 import pytest
 import torch
@@ -102,6 +104,7 @@ def _load_vllm_ascend_chunk_kda():
     return chunk_kda_with_fused_gate
 
 
+@lru_cache(maxsize=1)
 def _load_fla_npu_chunk_kda():
     """The AscendC KDA prefill kernel vllm-ascend ships in production."""
     if flaggems_vllm.vendor_name != "ascend":
@@ -114,13 +117,12 @@ def _load_fla_npu_chunk_kda():
 
 
 VLLM_ASCEND_CHUNK_KDA = _load_vllm_ascend_chunk_kda()
-FLANPU_CHUNK_KDA = _load_fla_npu_chunk_kda()
 # Non-Ascend platforms reference vLLM's own KDA instead of a vendor NPU API.
 VLLM_CHUNK_KDA, VLLM_CHUNK_KDA_SOURCE = (
     (None, None) if flaggems_vllm.vendor_name == "ascend" else native_api.chunk_kda()
 )
 REF_SOURCES = ["torch"]
-if FLANPU_CHUNK_KDA is not None:
+if flaggems_vllm.vendor_name == "ascend" and find_spec("fla_npu") is not None:
     REF_SOURCES.append("flanpu")
 if VLLM_ASCEND_CHUNK_KDA is not None:
     REF_SOURCES.append("vllm_ascend")
@@ -413,6 +415,9 @@ def _flanpu_chunk_kda_reference(
     normalised and beta sigmoided at this layer and only the gate is fused.
     ``dt_bias`` must be flattened to [H*K] fp32; a 2-D tensor returns 161002.
     """
+    native = _load_fla_npu_chunk_kda()
+    if native is None:
+        pytest.skip("fla_npu chunk_kda_fwd is unavailable")
     # The AscendC entry only expresses the [V, K] state layout and always wants
     # an initial state; both are expressible from the generic call shape, so
     # transpose an incoming [K, V] state and materialise a zero one instead of
@@ -429,7 +434,7 @@ def _flanpu_chunk_kda_reference(
     elif not state_v_first:
         initial_state = initial_state.transpose(-1, -2).contiguous()
     try:
-        out = FLANPU_CHUNK_KDA(
+        out = native(
             F.normalize(q.float(), p=2.0, dim=-1, eps=1e-6).to(q.dtype),
             F.normalize(k.float(), p=2.0, dim=-1, eps=1e-6).to(k.dtype),
             v,

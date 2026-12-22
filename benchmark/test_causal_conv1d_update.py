@@ -19,6 +19,8 @@ torch baseline: batched ``F.conv1d`` reference with the same signature.
 SpeedUp = latency_torch_baseline / latency_flaggems (repo convention).
 """
 
+from functools import lru_cache
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -161,12 +163,12 @@ def _causal_conv1d_update_vllm_ascend(
     )
 
 
+@lru_cache(maxsize=1)
 def _native_update():
     """The platform's native causal_conv1d_update."""
     return native_api.causal_conv1d_update()
 
 
-NATIVE_UPDATE, NATIVE_UPDATE_SOURCE = _native_update()
 _fla_npu_probe = None
 
 
@@ -178,9 +180,10 @@ def _native_available():
     """
     global _fla_npu_probe
     if _fla_npu_probe is None:
-        if NATIVE_UPDATE is None:
+        native, source = _native_update()
+        if native is None:
             _fla_npu_probe = (False, "no native causal_conv1d_update on this platform")
-        elif NATIVE_UPDATE_SOURCE != "fla_npu.ops.ascendc":
+        elif source != "fla_npu.ops.ascendc":
             _fla_npu_probe = (True, None)
         else:
             try:
@@ -191,7 +194,7 @@ def _native_available():
                 x = torch.randn(batch, 1, dim, device=dev, dtype=dtype)
                 weight = torch.randn(WIDTH, dim, device=dev, dtype=dtype)
                 states = torch.randn(batch + 4, WIDTH - 1, dim, device=dev, dtype=dtype)
-                NATIVE_UPDATE(
+                native(
                     x,
                     states,
                     weight,
@@ -220,13 +223,14 @@ def _causal_conv1d_update_native(
     slot with ``null_block_id``. The vllm-ascend Python entry also takes
     ``x`` as ``[batch, seqlen, channels]`` and uses ``pad_slot_id``.
     """
-    if NATIVE_UPDATE_SOURCE == "vllm_ascend.ops.causal_conv1d":
+    native, source = _native_update()
+    if source == "vllm_ascend.ops.causal_conv1d":
         return _causal_conv1d_update_vllm_ascend(
             x, conv_states, weight, bias, cache_indices, state_indices, activation
         )
     _ = state_indices
-    if NATIVE_UPDATE_SOURCE == "fla_npu.ops.ascendc":
-        return NATIVE_UPDATE(
+    if source == "fla_npu.ops.ascendc":
+        return native(
             x.transpose(1, 2),
             conv_states.transpose(1, 2),
             weight.transpose(0, 1).contiguous(),
@@ -235,7 +239,7 @@ def _causal_conv1d_update_native(
             conv_state_indices=cache_indices,
             null_block_id=PAD_SLOT_ID,
         )
-    return NATIVE_UPDATE(
+    return native(
         x,
         conv_states,
         weight,

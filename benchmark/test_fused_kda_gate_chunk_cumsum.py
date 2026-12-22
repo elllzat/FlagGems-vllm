@@ -20,6 +20,7 @@ def gems(g, A, bias, cu, indices, host_cu):
 
 
 class GateCumsumBenchmark(base.Benchmark):
+    strict_vendor_baseline = flaggems_vllm.vendor_name == "ascend"
     DEFAULT_SHAPE_FILES = str(Path(__file__).with_name("core_shapes.yaml"))
 
     def get_input_iter(self, dtype):
@@ -54,8 +55,12 @@ def test_fused_kda_gate_chunk_cumsum():
     if flaggems_vllm.vendor_name == "ascend":
         from vllm_ascend.utils import enable_custom_op
 
-        if not enable_custom_op():
-            raise RuntimeError("vLLM-Ascend custom operators are unavailable")
+        if not enable_custom_op() or not hasattr(
+            torch.ops._C_ascend, "kda_gate_cumsum_vllm"
+        ):
+            raise RuntimeError(
+                "vLLM-Ascend KDA gate cumsum custom operator is unavailable"
+            )
         native = torch.ops._C_ascend.kda_gate_cumsum_vllm
 
         def baseline(g, A, bias, cu, indices, host_cu):

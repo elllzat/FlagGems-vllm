@@ -24,6 +24,8 @@ exercised as-is.
 """
 
 import random
+from functools import lru_cache
+from importlib.util import find_spec
 from itertools import accumulate
 
 import numpy as np
@@ -133,11 +135,17 @@ def _load_vllm_ascend_ref():
 
 
 VLLM_ASCEND_FN = _load_vllm_ascend_ref()
+
+
 # Platform-isolated: AscendC/vllm-ascend on Ascend, vLLM's own op elsewhere.
-NATIVE_FN, NATIVE_SOURCE = native_api.causal_conv1d_fn() if _IS_ASCEND else (None, None)
-# "torch" is the local per-sequence reference; "vllm_ascend" is the vendor API
-# and is only collected when that API exists in the environment.
-REF_SOURCES = ["torch"] + (["native"] if NATIVE_FN is not None else [])
+@lru_cache(maxsize=1)
+def _native_fn():
+    return native_api.causal_conv1d_fn()
+
+
+REF_SOURCES = ["torch"]
+if _IS_ASCEND and (find_spec("fla_npu") is not None or VLLM_ASCEND_FN is not None):
+    REF_SOURCES.append("native")
 
 
 @pytest.mark.causal_conv1d_fn
@@ -167,6 +175,10 @@ def test_causal_conv1d_varlen(
     channel_first,
     ref_source,
 ):
+    if ref_source == "native":
+        native, source = _native_fn()
+        if native is None:
+            pytest.skip("Native causal_conv1d_fn reference unavailable")
     rtol, atol = (3e-4, 1e-3) if itype == torch.float32 else (3e-3, 5e-3)
     if itype == torch.bfloat16:
         rtol, atol = 1e-2, 5e-2
@@ -267,12 +279,12 @@ def test_causal_conv1d_varlen(
         pytest.skip("vendor causal_conv1d requires dense cache slots, no pad slots")
 
     if ref_source == "native":
-        if NATIVE_SOURCE == "fla_npu.ops.ascendc":
+        if source == "fla_npu.ops.ascendc":
             # The AscendC kernel takes kernel layouts: x [tokens, channels],
             # weight [width, channels], conv_states [cache, state_len, channels].
             native_states = final_states_ref.transpose(1, 2).contiguous()
             try:
-                out_native = NATIVE_FN(
+                out_native = native(
                     x_ref.squeeze(0).transpose(0, 1),
                     weight_ref.transpose(0, 1).contiguous(),
                     bias_ref,
@@ -295,7 +307,7 @@ def test_causal_conv1d_varlen(
             # a full-length reference is compared token-for-token.
             out_ref_tensor = out_native.transpose(0, 1).unsqueeze(0)
         else:
-            out_ref_tensor = NATIVE_FN(
+            out_ref_tensor = native(
                 x_ref.squeeze(0),
                 weight_ref,
                 bias=bias_ref,

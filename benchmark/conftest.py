@@ -20,9 +20,13 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-import pytest
-import torch
-import yaml
+from baseline.ascend_opp import prepare_cumsum_vllm_ascend_opp
+
+prepare_cumsum_vllm_ascend_opp()  # Must run before Torch initializes CANN.
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+import yaml  # noqa: E402
 
 # Enable vllm-ascend custom ops BEFORE importing flaggems_vllm below: that
 # import probes the NPU device/backend, and CANN nnopbase snapshots
@@ -36,10 +40,10 @@ try:
 except ImportError:
     pass
 
-import flaggems_vllm
-from flaggems_vllm.runtime import torch_device_fn
+import flaggems_vllm  # noqa: E402
+from flaggems_vllm.runtime import torch_device_fn  # noqa: E402
 
-from . import consts
+from . import consts  # noqa: E402
 
 device = flaggems_vllm.device
 vendor_name = flaggems_vllm.vendor_name

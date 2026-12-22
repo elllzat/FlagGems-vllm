@@ -34,29 +34,14 @@ Example::
     --dtypes bfloat16 --dtypes float16
 """
 
+from functools import lru_cache
+
 import pytest
 import torch
 import torch.nn.functional as F
 
 import flaggems_vllm
 from benchmark.base import Benchmark
-
-try:
-    from vllm_ascend.ops.triton.fla import chunk as _vllm_ascend_chunk
-    from vllm_ascend.ops.triton.fla.utils import (
-        prepare_chunk_indices as _vllm_ascend_prepare_chunk_indices,
-    )
-    from vllm_ascend.ops.triton.fla.utils import (
-        prepare_chunk_offsets as _vllm_ascend_prepare_chunk_offsets,
-    )
-    from vllm_ascend.ops.triton.triton_utils import (
-        init_device_properties_triton as _vllm_ascend_init_device_properties,
-    )
-    from vllm_ascend.utils import enable_custom_op as _vllm_ascend_enable_custom_op
-
-    VLLM_AVAILABLE = True
-except ImportError:
-    VLLM_AVAILABLE = False
 
 _ASCEND_FWD_MODULE = (
     "flaggems_vllm.runtime.backend._ascend.ops.chunk_gated_delta_rule_fwd"
@@ -68,15 +53,28 @@ NUM_HEADS = 32
 KEY_DIM = 128
 VALUE_DIM = 128
 
-if VLLM_AVAILABLE:
+
+@lru_cache(maxsize=1)
+def _load_vllm_ascend_fla():
+    try:
+        from vllm_ascend.ops.triton.fla import chunk
+        from vllm_ascend.ops.triton.fla.utils import (
+            prepare_chunk_indices,
+            prepare_chunk_offsets,
+        )
+        from vllm_ascend.ops.triton.triton_utils import init_device_properties_triton
+        from vllm_ascend.utils import enable_custom_op
+    except ImportError:
+        pytest.skip("requires vllm-ascend FLA ops (vllm_ascend.ops.triton.fla)")
+
     # The vllm-ascend forward reads the vLLM ForwardContext and the PCP group,
     # neither of which exists in a standalone benchmark process (both assert
     # when unset). Install neutral single-rank stand-ins — mirroring
     # vllm-ascend's own op UT — and make sure the _C_ascend custom ops load.
-    _vllm_ascend_enable_custom_op()
+    enable_custom_op()
     # Standalone processes must also seed the AICore counts their launchers
     # read (normally done by the vllm_ascend worker at startup).
-    _vllm_ascend_init_device_properties()
+    init_device_properties_triton()
 
     class _StandaloneForwardContext:
         attn_metadata = None
@@ -85,8 +83,9 @@ if VLLM_AVAILABLE:
         world_size = 1
         rank_in_group = 0
 
-    _vllm_ascend_chunk.get_forward_context = lambda: _StandaloneForwardContext()
-    _vllm_ascend_chunk.get_pcp_group = lambda: _StandalonePcpGroup()
+    chunk.get_forward_context = lambda: _StandaloneForwardContext()
+    chunk.get_pcp_group = lambda: _StandalonePcpGroup()
+    return chunk, prepare_chunk_indices, prepare_chunk_offsets
 
 
 # The vllm-ascend AscendC fwd_h op maps packed chunks from prebuilt
@@ -102,27 +101,24 @@ def _vllm_ascend_prebuilt_meta(cu_seqlens):
     if entry is not None and entry[0] is cu_seqlens:
         return entry[1]
 
+    _, prepare_chunk_indices, prepare_chunk_offsets = _load_vllm_ascend_fla()
     chunk_size = 64
     cumsum_block_size = 1 << (((2**18) // (NUM_HEADS * chunk_size)) - 1).bit_length()
-    chunk_indices = _vllm_ascend_prepare_chunk_indices(cu_seqlens, chunk_size)
+    chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size)
     meta = type(
         "PrebuiltChunkMeta",
         (),
         {
-            "block_indices_cumsum": _vllm_ascend_prepare_chunk_indices(
+            "block_indices_cumsum": prepare_chunk_indices(
                 cu_seqlens, cumsum_block_size
             ),
             "cu_seqlens_host": tuple(cu_seqlens.tolist()),
             "chunk_indices_chunk64": chunk_indices,
             "chunk_indices_chunk64_host": tuple(chunk_indices.flatten().tolist()),
-            "chunk_offsets_chunk64": _vllm_ascend_prepare_chunk_offsets(
-                cu_seqlens, chunk_size
-            ),
+            "chunk_offsets_chunk64": prepare_chunk_offsets(cu_seqlens, chunk_size),
             "update_chunk_offsets_chunk64": None,
             "final_chunk_indices_chunk64": None,
-            "chunk_indices_large_block": _vllm_ascend_prepare_chunk_indices(
-                cu_seqlens, 608 * 2
-            ),
+            "chunk_indices_large_block": prepare_chunk_indices(cu_seqlens, 608 * 2),
             "keep_meta": None,
             "cu_seqlens_kern": None,
         },
@@ -152,7 +148,8 @@ def _vllm_ascend_chunk_gated_delta_rule_fwd(
     cu_seqlens,
 ):
     """Baseline: vLLM-Ascend FLA chunk forward (seven-tuple protocol)."""
-    result = _vllm_ascend_chunk.chunk_gated_delta_rule_fwd(
+    chunk, _, _ = _load_vllm_ascend_fla()
+    result = chunk.chunk_gated_delta_rule_fwd(
         q=q,
         k=k,
         v=v,
@@ -308,11 +305,8 @@ class ChunkGatedDeltaRuleFwdAscendBenchmark(Benchmark):
     flaggems_vllm.vendor_name != "ascend" or flaggems_vllm.device != "npu",
     reason="Ascend NPU backend required",
 )
-@pytest.mark.skipif(
-    not VLLM_AVAILABLE,
-    reason="requires vllm-ascend FLA ops (vllm_ascend.ops.triton.fla)",
-)
 def test_perf_chunk_gated_delta_rule_fwd_ascend():
+    _load_vllm_ascend_fla()
     _assert_top_level_ascend_provider()
     bench = ChunkGatedDeltaRuleFwdAscendBenchmark(
         op_name="chunk_gated_delta_rule_fwd",

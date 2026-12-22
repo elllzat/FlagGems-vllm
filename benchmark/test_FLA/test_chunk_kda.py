@@ -16,6 +16,7 @@ import inspect
 import itertools
 import math
 import os
+from functools import lru_cache
 from importlib import import_module
 
 import pytest
@@ -90,14 +91,6 @@ elif VENDOR == "ascend":
             from vllm.third_party.flash_linear_attention.ops.l2norm import l2norm_fwd
         except ImportError:
             l2norm_fwd = None
-
-    try:
-        from fla_npu.ops.ascendc import chunk_kda_fwd as fla_npu_chunk_kda
-    except ImportError as exc:
-        fla_npu_chunk_kda = None
-        fla_npu_chunk_kda_error = f"import failed: {exc!r}"
-    else:
-        fla_npu_chunk_kda_error = None
 
     # vllm-ascend's Triton KDA prefill entry: its software fallback, used when
     # the AscendC kernel is unavailable.
@@ -214,10 +207,20 @@ def _chunk_kda_ascendc_inference_op(*args, **kwargs):
         return result[0], result[1]
 
 
+@lru_cache(maxsize=1)
+def _load_fla_npu_chunk_kda():
+    try:
+        from fla_npu.ops.ascendc import chunk_kda_fwd
+    except ImportError as exc:
+        return None, f"import failed: {exc!r}"
+    return chunk_kda_fwd, None
+
+
 @torch.inference_mode()
 def _chunk_kda_fla_npu_fused(q, k, v, g, beta, **kwargs):
     """flashserve 26.9.1 forward for the BF16, K=V=128 benchmark rows."""
-    out = fla_npu_chunk_kda(
+    native, _ = _load_fla_npu_chunk_kda()
+    out = native(
         q,
         k,
         v,
@@ -297,7 +300,7 @@ def _get_baseline_op():
         return _chunk_kda_vllm_inference_op
 
     if VENDOR == "ascend":
-        if fla_npu_chunk_kda is not None:
+        if _load_fla_npu_chunk_kda()[0] is not None:
             return _chunk_kda_fla_npu_fused
         if _ascendc_available():
             return _chunk_kda_ascendc_inference_op
@@ -485,7 +488,7 @@ def test_chunk_kda():
             # ChunkKDABenchmark drops the baseline metrics when torch_op is
             # None, so still measure the FlagGems latency and say why there is
             # no SpeedUp column.
-            print(f"[chunk_kda] flashserve unavailable: {fla_npu_chunk_kda_error}")
+            print(f"[chunk_kda] flashserve unavailable: {_load_fla_npu_chunk_kda()[1]}")
             if chunk_kda_vllm_ascend is not None:
                 print(
                     "[chunk_kda] vllm-ascend's Triton chunk_kda fallback is "

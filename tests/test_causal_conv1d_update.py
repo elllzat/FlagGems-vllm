@@ -23,6 +23,8 @@ its vendor-port torch compute calls (dtype cast / contiguous) and is
 exercised as-is.
 """
 
+from functools import lru_cache
+from importlib.util import find_spec
 from itertools import accumulate
 
 import pytest
@@ -144,13 +146,21 @@ def _load_vllm_ascend_ref():
 
 
 VLLM_ASCEND_UPDATE = _load_vllm_ascend_ref()
+
+
 # Platform-isolated: AscendC/vllm-ascend on Ascend, vLLM's own op elsewhere.
-NATIVE_UPDATE, NATIVE_UPDATE_SOURCE = (
-    native_api.causal_conv1d_update()
-    if _IS_ASCEND or flaggems_vllm.vendor_name == "enflame"
-    else (None, None)
-)
-REF_SOURCES = ["torch"] + (["native"] if NATIVE_UPDATE is not None else [])
+@lru_cache(maxsize=1)
+def _native_update():
+    return native_api.causal_conv1d_update()
+
+
+REF_SOURCES = ["torch"]
+if (
+    _IS_ASCEND and (find_spec("fla_npu") is not None or VLLM_ASCEND_UPDATE is not None)
+) or (
+    flaggems_vllm.vendor_name == "enflame" and _vllm_causal_conv1d_update is not None
+):
+    REF_SOURCES.append("native")
 
 
 @pytest.mark.causal_conv1d_update
@@ -178,6 +188,10 @@ def test_causal_conv1d_update_with_batch_gather(
     itype,
     ref_source,
 ):
+    if ref_source == "native":
+        native, source = _native_update()
+        if native is None:
+            pytest.skip("Native causal_conv1d_update reference unavailable")
     rtol, atol = (3e-4, 1e-3) if itype == torch.float32 else (3e-3, 5e-3)
     if itype == torch.bfloat16:
         rtol, atol = 1e-2, 5e-2
@@ -234,13 +248,13 @@ def test_causal_conv1d_update_with_batch_gather(
     )
 
     if ref_source == "native":
-        if NATIVE_UPDATE_SOURCE == "fla_npu.ops.ascendc":
+        if source == "fla_npu.ops.ascendc":
             # AscendC kernel layouts: x [batch, seqlen, channels], weight
             # [width, channels], conv_state [cache, state_len, channels]; an
             # unused slot is marked by null_block_id, not a pad_slot_id arg.
             native_states = native_state.transpose(1, 2).contiguous()
             try:
-                out_ref = NATIVE_UPDATE(
+                out_ref = native(
                     native_x,
                     native_states,
                     weight.transpose(0, 1).contiguous(),
@@ -255,7 +269,7 @@ def test_causal_conv1d_update_with_batch_gather(
         elif flaggems_vllm.vendor_name == "enflame":
             # vLLM's Triton update expects x as (batch, dim, seqlen) and skips
             # padded entries equal to null_block_id.
-            out_ref = NATIVE_UPDATE(
+            out_ref = native(
                 native_x.transpose(1, 2),
                 native_state,
                 weight,
@@ -265,7 +279,7 @@ def test_causal_conv1d_update_with_batch_gather(
                 null_block_id=PAD_SLOT_ID,
             )[:batch_size]
         else:
-            out_ref = NATIVE_UPDATE(
+            out_ref = native(
                 native_x,
                 native_state,
                 weight,

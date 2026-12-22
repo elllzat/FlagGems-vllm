@@ -20,6 +20,7 @@ SpeedUp = latency_torch_baseline / latency_flaggems (repo convention).
 """
 
 import itertools
+from functools import lru_cache
 
 import pytest
 
@@ -173,6 +174,7 @@ def _causal_conv1d_gems(
     )
 
 
+@lru_cache(maxsize=1)
 def _native_fn():
     """The platform's native causal_conv1d_fn, with its layout convention.
 
@@ -185,7 +187,6 @@ def _native_fn():
     return native_api.causal_conv1d_fn()
 
 
-NATIVE_FN, NATIVE_FN_SOURCE = _native_fn()
 _fla_npu_probe = None
 
 
@@ -198,9 +199,10 @@ def _native_available():
     """
     global _fla_npu_probe
     if _fla_npu_probe is None:
-        if NATIVE_FN is None:
+        native, source = _native_fn()
+        if native is None:
             _fla_npu_probe = (False, "no native causal_conv1d_fn on this platform")
-        elif NATIVE_FN_SOURCE != "fla_npu.ops.ascendc":
+        elif source != "fla_npu.ops.ascendc":
             _fla_npu_probe = (True, None)
         else:
             try:
@@ -211,7 +213,7 @@ def _native_available():
                 x = torch.randn(t, dim, device=dev, dtype=dtype)
                 weight = torch.randn(WIDTH, dim, device=dev, dtype=dtype)
                 states = torch.randn(8, WIDTH - 1, dim, device=dev, dtype=dtype)
-                NATIVE_FN(
+                native(
                     x,
                     weight,
                     None,
@@ -252,8 +254,9 @@ def _causal_conv1d_native(
     kernel. Every other entry takes the operator layouts directly.
     """
     _ = seqlens
-    if NATIVE_FN_SOURCE == "fla_npu.ops.ascendc":
-        return NATIVE_FN(
+    native, source = _native_fn()
+    if source == "fla_npu.ops.ascendc":
+        return native(
             x.transpose(0, 1),
             weight.transpose(0, 1).contiguous(),
             bias,
@@ -265,7 +268,7 @@ def _causal_conv1d_native(
             pad_slot_id=pad_slot_id,
             null_block_id=PAD_SLOT_ID,
         )
-    return NATIVE_FN(
+    return native(
         x,
         weight,
         bias=bias,

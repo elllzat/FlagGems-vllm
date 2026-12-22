@@ -2,6 +2,7 @@
 # Copyright 2026 FlagOS Contributors
 """Independent FP64 oracle and recurrent state contracts."""
 
+from functools import lru_cache
 from importlib import import_module
 
 import pytest
@@ -278,6 +279,7 @@ def test_fused_recurrent_kda_invalid(invalid):
         fused_recurrent_kda(**data)
 
 
+@lru_cache(maxsize=1)
 def _native_candidates():
     """Vendor implementations, most-native first.
 
@@ -307,7 +309,6 @@ def _native_candidates():
     return candidates
 
 
-NATIVE_CANDIDATES = _native_candidates()
 # Two independent half-precision implementations differ by more than one of
 # them does from the fp64 oracle, so cross-vendor comparison gets its own budget.
 CROSS_IMPL_TOLERANCES = {
@@ -318,10 +319,6 @@ CROSS_IMPL_TOLERANCES = {
 
 
 @pytest.mark.fused_recurrent_kda
-@pytest.mark.skipif(
-    not NATIVE_CANDIDATES,
-    reason="no vendor fused_recurrent_kda implementation is available",
-)
 @pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_fused_recurrent_kda_matches_vllm_ascend(case, dtype):
@@ -330,6 +327,9 @@ def test_fused_recurrent_kda_matches_vllm_ascend(case, dtype):
     The native kernel keeps the state live, so it runs on its own copy of the
     inputs; cases the vendor API cannot express are skipped rather than failed.
     """
+    candidates = _native_candidates()
+    if not candidates:
+        pytest.skip("no vendor fused_recurrent_kda implementation is available")
     # The vendor kernel shares vLLM's contract limits (it allocates the output
     # as empty_like(k), assumes a dense state page, and so on). Skip the cases
     # it cannot express instead of reporting a shape/semantics mismatch.
@@ -349,7 +349,7 @@ def test_fused_recurrent_kda_matches_vllm_ascend(case, dtype):
     data = build(case, dtype, gems.device, True)
     native_out = None
     rejected = []
-    for candidate in NATIVE_CANDIDATES:
+    for candidate in candidates:
         attempt = {
             key: (value.clone() if isinstance(value, torch.Tensor) else value)
             for key, value in data.items()

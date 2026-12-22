@@ -18,11 +18,15 @@ import logging
 import os
 from datetime import datetime
 
-import pytest
+from baseline.ascend_opp import prepare_cumsum_vllm_ascend_opp
+
+prepare_cumsum_vllm_ascend_opp()  # Must run before Torch initializes CANN.
+
+import pytest  # noqa: E402
 
 # TODO(Qiming): Try remove this line
 # import torch  # noqa: F401
-import yaml
+import yaml  # noqa: E402
 
 # Enable vllm-ascend custom ops BEFORE importing flaggems_vllm below: that
 # import probes the NPU device/backend, and CANN nnopbase snapshots
@@ -36,7 +40,7 @@ try:
 except ImportError:
     pass
 
-import flaggems_vllm
+import flaggems_vllm  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Device context health tracking
